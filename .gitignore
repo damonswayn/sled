@@ -55,7 +55,6 @@ Temporary Items
 .apdisk
 
 # IntelliJ project files
-.idea
 *.iml
 out
 gen
@@ -81,3 +80,5 @@ gen
 
 # Go workspace file
 go.work
+
+sled
