@@ -122,8 +122,9 @@ func TestEditorRunRendersBufferAndHandlesQuit(t *testing.T) {
 	// Allow the first render to complete.
 	time.Sleep(10 * time.Millisecond)
 
-	// Verify that the first character of the buffer has been drawn at (0,0).
-	mainRune, _, _ := sim.Get(0, 0)
+	// Verify that the first character of the buffer has been drawn at the
+	// start of the text area (right of the gutter).
+	mainRune, _, _ := sim.Get(lineNumberGutterWidth, 0)
 	if mainRune != "H" {
 		t.Fatalf("expected 'H' at (0,0), got %q", string(mainRune))
 	}
@@ -203,7 +204,7 @@ func TestEditorVerticalScrollingWhenContentExceedsHeight(t *testing.T) {
 
 	termScreen := &term.TerminalScreen{
 		Screen:  sim,
-		Width:   4,
+		Width:   8,
 		Height:  3,
 		CursorX: 0,
 		CursorY: 0,
@@ -221,8 +222,8 @@ func TestEditorVerticalScrollingWhenContentExceedsHeight(t *testing.T) {
 	// Allow initial render.
 	time.Sleep(10 * time.Millisecond)
 
-	// Initially, top row should show "L1".
-	ch0, _, _ := sim.Get(1, 0)
+	// Initially, top row should show "L1" starting at the text area.
+	ch0, _, _ := sim.Get(lineNumberGutterWidth+1, 0)
 	if ch0 != "1" {
 		t.Fatalf("expected '1' in first row before scrolling, got %q", string(ch0))
 	}
@@ -234,10 +235,11 @@ func TestEditorVerticalScrollingWhenContentExceedsHeight(t *testing.T) {
 
 	time.Sleep(10 * time.Millisecond)
 
-	// After scrolling, the top visible logical line should now be "L2".
-	ch1, _, _ := sim.Get(1, 0)
-	if ch1 != "2" {
-		t.Fatalf("expected '2' in first row after scrolling, got %q", string(ch1))
+	// After scrolling, the top visible logical line should now be "L3" because
+	// the cursor was moved to the bottom of the content area (line index 2).
+	ch1, _, _ := sim.Get(lineNumberGutterWidth+1, 0)
+	if ch1 != "3" {
+		t.Fatalf("expected '3' in first row after scrolling, got %q", string(ch1))
 	}
 
 	// Quit the editor loop.
@@ -262,7 +264,7 @@ func TestDrawCurrentBufferWrapsLongLines(t *testing.T) {
 
 	termScreen := &term.TerminalScreen{
 		Screen:  sim,
-		Width:   5,
+		Width:   9,
 		Height:  3,
 		CursorX: 0,
 		CursorY: 0,
@@ -276,20 +278,71 @@ func TestDrawCurrentBufferWrapsLongLines(t *testing.T) {
 	style := tcell.StyleDefault
 	e.drawCurrentBuffer(style)
 
-	// First row should contain "ABCDE".
+	// First row (in the text area) should contain "ABCDE".
 	for i, r := range []rune("ABCDE") {
-		ch, _, _ := sim.Get(i, 0)
+		ch, _, _ := sim.Get(lineNumberGutterWidth+i, 0)
 		if ch != string(r) {
 			t.Fatalf("expected %q at (x=%d,y=0), got %q", string(r), i, string(ch))
 		}
 	}
 
-	// Second row should contain "FGHI".
+	// Second row (in the text area) should contain "FGHI".
 	for i, r := range []rune("FGHI") {
-		ch, _, _ := sim.Get(i, 1)
+		ch, _, _ := sim.Get(lineNumberGutterWidth+i, 1)
 		if ch != string(r) {
 			t.Fatalf("expected %q at (x=%d,y=1), got %q", string(r), i, string(ch))
 		}
+	}
+}
+
+func TestGoSyntaxHighlightingKeywordsAndComments(t *testing.T) {
+	sim := tcell.NewSimulationScreen("")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("failed to init simulation screen: %v", err)
+	}
+	defer sim.Fini()
+
+	termScreen := &term.TerminalScreen{
+		Screen:  sim,
+		Width:   80,
+		Height:  5,
+		CursorX: 0,
+		CursorY: 0,
+	}
+
+	content := []byte("let x = 5; // comment")
+	e := CreateNewEditorFromOpenedFile(termScreen, "dummy.sl", content)
+
+	// Draw with a known base style (white on black).
+	baseStyle := tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.ColorBlack)
+	e.drawCurrentBuffer(baseStyle)
+
+	// First rune 'l' of the keyword "let" should be drawn using a non-default
+	// (keyword) color at the start of the text area.
+	ch, style, _ := sim.Get(lineNumberGutterWidth, 0)
+	if ch != "l" {
+		t.Fatalf("expected 'p' at (0,0), got %q", ch)
+	}
+	fg, _, _ := style.Decompose()
+	if fg != tcell.ColorYellow {
+		t.Fatalf("expected keyword foreground color %v, got %v", tcell.ColorYellow, fg)
+	}
+
+	// Find the start of the comment ("//") and ensure it has comment colour.
+	foundComment := false
+	for x := 0; x < termScreen.Width; x++ {
+		ch, style, _ := sim.Get(x, 0)
+		if ch == "/" { // first slash of "//"
+			fg, _, _ := style.Decompose()
+			if fg != tcell.ColorGrey {
+				t.Fatalf("expected comment foreground color %v, got %v", tcell.ColorGrey, fg)
+			}
+			foundComment = true
+			break
+		}
+	}
+	if !foundComment {
+		t.Fatalf("did not find comment character on the first line")
 	}
 }
 
@@ -386,10 +439,14 @@ func TestSaveCurrentBufferWritesToDisk(t *testing.T) {
 	// No terminal needed for save.
 	e := CreateNewEditorFromOpenedFile(nil, tmpFile, content)
 
-	// Modify buffer content via line editing helpers.
+	// Simulate an edit at the buffer level: append '!' to the only line.
 	e.CurrentBuffer.InitLinesFromContent()
-	lineIdx, colIdx := e.CurrentBuffer.InsertRuneAt(0, len("Original"), '!')
-	e.repositionCursor(lineIdx, colIdx)
+	newLineIdx, newColIdx := e.CurrentBuffer.InsertRuneAt(0, len("Original"), '!')
+	if newLineIdx != 0 || newColIdx != len("Original")+1 {
+		t.Fatalf("expected cursor at (0,%d) after insert, got (%d,%d)", len("Original")+1, newLineIdx, newColIdx)
+	}
+	e.CurrentBuffer.RebuildContentFromLines()
+	e.CurrentBuffer.Dirty = true
 
 	if err := e.SaveCurrentBuffer(); err != nil {
 		t.Fatalf("SaveCurrentBuffer returned error: %v", err)
@@ -402,6 +459,10 @@ func TestSaveCurrentBufferWritesToDisk(t *testing.T) {
 
 	if string(saved) != "Original!" {
 		t.Fatalf("expected saved content %q, got %q", "Original!", string(saved))
+	}
+
+	if e.CurrentBuffer.Dirty {
+		t.Fatalf("expected buffer to be clean after save")
 	}
 }
 
@@ -440,10 +501,14 @@ func TestEditorInsertsTextAtCursor(t *testing.T) {
 		t.Fatalf("expected buffer content %q, got %q", "ABC", string(e.CurrentBuffer.Content))
 	}
 
-	// Verify it's drawn on screen too.
-	chA, _, _ := sim.Get(0, 0)
-	chB, _, _ := sim.Get(1, 0)
-	chC, _, _ := sim.Get(2, 0)
+	if !e.CurrentBuffer.Dirty {
+		t.Fatalf("expected buffer to be marked dirty after typing")
+	}
+
+	// Verify it's drawn on screen too (within the text area).
+	chA, _, _ := sim.Get(lineNumberGutterWidth, 0)
+	chB, _, _ := sim.Get(lineNumberGutterWidth+1, 0)
+	chC, _, _ := sim.Get(lineNumberGutterWidth+2, 0)
 	if chA != "A" || chB != "B" || chC != "C" {
 		t.Fatalf("expected 'ABC' on first row, got %q%q%q", chA, chB, chC)
 	}

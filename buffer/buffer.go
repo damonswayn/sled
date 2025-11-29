@@ -8,6 +8,7 @@ type Buffer struct {
 	FilePath   string
 	Content    []byte
 	Lines      *Line
+	Dirty      bool
 }
 
 // InitLinesFromContent populates the linked list of Line nodes from the
