@@ -126,7 +126,7 @@ func TestEditorRunRendersBufferAndHandlesQuit(t *testing.T) {
 	// start of the text area (right of the gutter).
 	mainRune, _, _ := sim.Get(lineNumberGutterWidth, 0)
 	if mainRune != "H" {
-		t.Fatalf("expected 'H' at (0,0), got %q", string(mainRune))
+		t.Fatalf("expected 'H' at (0,0), got %q", mainRune)
 	}
 
 	// Inject a quit key so that Run exits.
@@ -225,7 +225,7 @@ func TestEditorVerticalScrollingWhenContentExceedsHeight(t *testing.T) {
 	// Initially, top row should show "L1" starting at the text area.
 	ch0, _, _ := sim.Get(lineNumberGutterWidth+1, 0)
 	if ch0 != "1" {
-		t.Fatalf("expected '1' in first row before scrolling, got %q", string(ch0))
+		t.Fatalf("expected '1' in first row before scrolling, got %q", ch0)
 	}
 
 	// Move cursor down to the bottom of the screen, then one more time to trigger scroll.
@@ -239,7 +239,7 @@ func TestEditorVerticalScrollingWhenContentExceedsHeight(t *testing.T) {
 	// the cursor was moved to the bottom of the content area (line index 2).
 	ch1, _, _ := sim.Get(lineNumberGutterWidth+1, 0)
 	if ch1 != "3" {
-		t.Fatalf("expected '3' in first row after scrolling, got %q", string(ch1))
+		t.Fatalf("expected '3' in first row after scrolling, got %q", ch1)
 	}
 
 	// Quit the editor loop.
@@ -282,7 +282,7 @@ func TestDrawCurrentBufferWrapsLongLines(t *testing.T) {
 	for i, r := range []rune("ABCDE") {
 		ch, _, _ := sim.Get(lineNumberGutterWidth+i, 0)
 		if ch != string(r) {
-			t.Fatalf("expected %q at (x=%d,y=0), got %q", string(r), i, string(ch))
+			t.Fatalf("expected %q at (x=%d,y=0), got %q", string(r), i, ch)
 		}
 	}
 
@@ -290,7 +290,7 @@ func TestDrawCurrentBufferWrapsLongLines(t *testing.T) {
 	for i, r := range []rune("FGHI") {
 		ch, _, _ := sim.Get(lineNumberGutterWidth+i, 1)
 		if ch != string(r) {
-			t.Fatalf("expected %q at (x=%d,y=1), got %q", string(r), i, string(ch))
+			t.Fatalf("expected %q at (x=%d,y=1), got %q", string(r), i, ch)
 		}
 	}
 }
@@ -511,6 +511,55 @@ func TestEditorInsertsTextAtCursor(t *testing.T) {
 	chC, _, _ := sim.Get(lineNumberGutterWidth+2, 0)
 	if chA != "A" || chB != "B" || chC != "C" {
 		t.Fatalf("expected 'ABC' on first row, got %q%q%q", chA, chB, chC)
+	}
+
+	// Quit editor.
+	sim.InjectKey(tcell.KeyCtrlQ, 'q', tcell.ModNone)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("editor.Run returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("editor.Run did not exit in time after quit key")
+	}
+}
+
+func TestTabKeyInsertsIndent(t *testing.T) {
+	sim := tcell.NewSimulationScreen("")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("failed to init simulation screen: %v", err)
+	}
+	defer sim.Fini()
+
+	termScreen := &term.TerminalScreen{
+		Screen:  sim,
+		Width:   10,
+		Height:  5,
+		CursorX: 0,
+		CursorY: 0,
+	}
+
+	e := CreateNewEditorFromOpenedFile(termScreen, "dummy.txt", []byte{})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- e.Run()
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+
+	// Press Tab to insert an indent at the beginning of the buffer.
+	sim.InjectKey(tcell.KeyTab, 0, tcell.ModNone)
+	time.Sleep(10 * time.Millisecond)
+
+	if string(e.CurrentBuffer.Content) != "\t" {
+		t.Fatalf("expected buffer content %q after Tab, got %q", "\t", string(e.CurrentBuffer.Content))
+	}
+
+	if !e.CurrentBuffer.Dirty {
+		t.Fatalf("expected buffer to be marked dirty after Tab")
 	}
 
 	// Quit editor.

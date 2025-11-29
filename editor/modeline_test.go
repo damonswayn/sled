@@ -51,6 +51,10 @@ func TestModelineShowsFilenameDirtyAndPosition(t *testing.T) {
 		t.Fatalf("expected modeline to contain file name %q, got %q", "file.sl", line)
 	}
 
+	if !containsSubstring(line, "[1]") {
+		t.Fatalf("expected modeline to contain buffer id %q, got %q", "[1]", line)
+	}
+
 	if !containsSubstring(line, "*") {
 		t.Fatalf("expected modeline to indicate dirty buffer with '*', got %q", line)
 	}

@@ -7,28 +7,100 @@ import (
 	"sled/buffer"
 	appio "sled/io"
 	"sled/term"
+	"strconv"
 	"strings"
-	"unicode"
-
-	"github.com/gdamore/tcell/v2"
 )
 
 const InitialBufferId = 1
 
-// Simple slang syntax highlighting configuration.
-var slangKeywords = map[string]struct{}{
-	"let": {}, "for": {}, "while": {}, "if": {}, "else": {}, "return": {}, "fn": {}, "function": {},
+type editorMode int
+
+const (
+	modeNormal editorMode = iota
+	modeOpenFile
+	modeSwitchBuffer
+	modeNewFile
+	modeCloseBuffer
+)
+
+type editorCommand struct {
+	prompt string
+	exec   func(*Editor)
 }
 
-// Width (in terminal cells) reserved for the line-number sidebar (gutter).
-const lineNumberGutterWidth = 4
+var editorCommands = map[editorMode]editorCommand{
+	modeOpenFile: {
+		prompt: "Open file:",
+		exec: func(e *Editor) {
+			e.executeOpenFileCommand()
+		},
+	},
+	modeSwitchBuffer: {
+		prompt: "Switch buffer ID:",
+		exec: func(e *Editor) {
+			e.executeSwitchBufferCommand()
+		},
+	},
+	modeNewFile: {
+		prompt: "New file:",
+		exec: func(e *Editor) {
+			e.executeNewFileCommand()
+		},
+	},
+	modeCloseBuffer: {
+		prompt: "Close buffer ID:",
+		exec: func(e *Editor) {
+			e.executeCloseBufferCommand()
+		},
+	},
+}
 
 type Editor struct {
-	LastBufferId  int
-	Buffers       *buffer.BufferList
-	CurrentBuffer *buffer.Buffer
-	Terminal      *term.TerminalScreen
-	TopLine       int // index of the first visual line currently displayed
+	LastBufferId   int
+	Buffers        *buffer.BufferList
+	CurrentBuffer  *buffer.Buffer
+	Terminal       *term.TerminalScreen
+	TopLine        int        // index of the first visual line currently displayed
+	mode           editorMode // current editor mode (normal, command, etc.)
+	commandInput   string     // input buffer for command modes (open/switch)
+	evalOutput     string     // last evaluation output from slang
+	showEvalOutput bool       // whether evaluation output overlay is visible
+	statusMessage  string     // last status or error message for the modeline
+}
+
+// contentHeight returns the number of rows available for buffer content,
+// excluding the modeline.
+func (e *Editor) contentHeight() int {
+	if e == nil || e.Terminal == nil {
+		return 0
+	}
+	h := e.Terminal.Height - 1
+	if h < 0 {
+		return 0
+	}
+	return h
+}
+
+// textAreaWidth returns the number of columns available for text, excluding
+// the gutter.
+func (e *Editor) textAreaWidth() int {
+	if e == nil || e.Terminal == nil {
+		return 0
+	}
+	w := e.Terminal.Width - lineNumberGutterWidth
+	if w < 0 {
+		return 0
+	}
+	return w
+}
+
+// setStatusf formats and stores a status or error message to be displayed in
+// the modeline.
+func (e *Editor) setStatusf(format string, args ...interface{}) {
+	if e == nil {
+		return
+	}
+	e.statusMessage = fmt.Sprintf(format, args...)
 }
 
 func (e *Editor) GetCurrentBuffer() *buffer.Buffer {
@@ -79,431 +151,156 @@ func CreateNewEditorFromOpenedFile(term *term.TerminalScreen, filePath string, c
 		Buffers:       buffList,
 		CurrentBuffer: buff,
 		Terminal:      term,
+		mode:          modeNormal,
+		commandInput:  "",
 	}
 }
 
-// Run starts the main editor loop: it renders the current buffer and reacts to
-// key events until the user quits.
-func (e *Editor) Run() error {
-	if e == nil || e.Terminal == nil || e.Terminal.Screen == nil {
-		return fmt.Errorf("editor has no terminal attached")
-	}
+// Run is implemented in run.go.
 
-	screen := e.Terminal.Screen
-	defStyle := tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.ColorBlack)
+// drawCurrentBuffer is implemented in render.go.
 
-	for {
-		// Draw the current buffer and modeline.
-		screen.Clear()
-		e.drawCurrentBuffer(defStyle)
-		e.drawModeline(defStyle)
-		// Cursor is positioned in the text area to the right of the gutter.
-		screen.ShowCursor(lineNumberGutterWidth+e.Terminal.CursorX, e.Terminal.CursorY)
-		screen.Show()
+// SaveCurrentBuffer, editing helpers, and cursor movement are implemented in edit.go.
 
-		ev := screen.PollEvent()
-		switch ev := ev.(type) {
-		case *tcell.EventKey:
-			switch ev.Key() {
-			case tcell.KeyCtrlC, tcell.KeyCtrlQ, tcell.KeyEscape:
-				// Quit editor.
-				return nil
-			case tcell.KeyCtrlS:
-				if err := e.SaveCurrentBuffer(); err != nil {
-					// For now, just log to stderr; later we can surface this in a status bar.
-					fmt.Printf("failed to save: %v\n", err)
-				}
-			case tcell.KeyUp:
-				e.moveCursorVertical(-1)
-			case tcell.KeyDown:
-				e.moveCursorVertical(1)
-			case tcell.KeyLeft:
-				if e.Terminal.CursorX > 0 {
-					e.Terminal.CursorX--
-				}
-			case tcell.KeyRight:
-				if e.Terminal.CursorX < e.Terminal.Width-1 {
-					e.Terminal.CursorX++
-				}
-			case tcell.KeyBackspace, tcell.KeyBackspace2:
-				e.backspaceAtCursor()
-			case tcell.KeyEnter:
-				e.insertRuneAtCursor('\n')
-			case tcell.KeyRune:
-				r := ev.Rune()
-				if r != 0 {
-					e.insertRuneAtCursor(r)
-				}
-			default:
-				panic("unhandled default case")
-			}
-		case *tcell.EventResize:
-			w, h := ev.Size()
-			e.Terminal.Resize(w, h)
-		}
-	}
-}
+// executeOpenFileCommand attempts to open a new file from the current
+// commandInput (used in open-file command mode) and create/swap to a new
+// buffer for it.
+func (e *Editor) executeOpenFileCommand() {
+	input := strings.TrimSpace(e.commandInput)
+	e.commandInput = ""
+	e.mode = modeNormal
 
-// drawCurrentBuffer renders the current buffer's content to the screen,
-// clipping to the visible terminal area. Lines longer than the terminal width
-// are soft-wrapped onto subsequent rows.
-func (e *Editor) drawCurrentBuffer(style tcell.Style) {
-	if e.CurrentBuffer == nil || e.Terminal == nil || e.Terminal.Screen == nil {
+	if input == "" {
 		return
 	}
 
-	screen := e.Terminal.Screen
-
-	contentHeight := e.Terminal.Height - 1 // reserve last row for modeline
-	if contentHeight <= 0 {
+	canon, err := appio.CanonicalisePath(input)
+	if err != nil {
+		e.setStatusf("Open failed: could not canonicalise %q: %v", input, err)
 		return
 	}
 
-	visualY := 0
-	top := e.TopLine
-	bottom := e.TopLine + contentHeight
-	contentWidth := e.Terminal.Width - lineNumberGutterWidth
-	if contentWidth <= 0 {
+	if !appio.DoesFileExist(canon) {
+		e.setStatusf("Open failed: file %q does not exist", canon)
 		return
 	}
 
-	lineIndex := 0
-
-	for line := e.CurrentBuffer.Lines; line != nil; line = line.Next() {
-		text := string(line.Data)
-
-		// Prepare runes and per-rune styles (for syntax highlighting) for this
-		// logical line.
-		var runes []rune
-		var styles []tcell.Style
-		if e.shouldHighlightAsGo() {
-			runes, styles = highlightGoLine(text, style)
-		} else {
-			runes = []rune(text)
-		}
-
-		// Draw the line number gutter for the first visual row of this logical
-		// line, if it is within the visible window.
-		if visualY >= top && visualY < bottom {
-			drawY := visualY - top
-			if drawY >= 0 && drawY < e.Terminal.Height {
-				lineNumStr := fmt.Sprintf("%*d", lineNumberGutterWidth-1, lineIndex+1)
-				gutterStyle := style.Foreground(tcell.ColorDarkGrey)
-				for i, r := range []rune(lineNumStr) {
-					if i >= lineNumberGutterWidth-1 {
-						break
-					}
-					screen.SetContent(i, drawY, r, nil, gutterStyle)
-				}
-				// Separator space between gutter and text.
-				screen.SetContent(lineNumberGutterWidth-1, drawY, ' ', nil, gutterStyle)
-			}
-		}
-
-		x := 0
-		for i, ch := range runes {
-			if x >= contentWidth {
-				// Wrap to the next visual line.
-				x = 0
-				visualY++
-				if visualY >= bottom {
-					return
-				}
-			}
-
-			if visualY >= top && visualY < bottom {
-				drawY := visualY - top
-				if drawY >= 0 && drawY < e.Terminal.Height {
-					rStyle := style
-					if styles != nil && i < len(styles) {
-						rStyle = styles[i]
-					}
-					screen.SetContent(lineNumberGutterWidth+x, drawY, ch, nil, rStyle)
-				}
-			}
-
-			x++
-		}
-
-		// Move to the next visual line after finishing this logical line.
-		visualY++
-		if visualY >= bottom {
-			return
-		}
-		lineIndex++
-	}
-}
-
-// SaveCurrentBuffer writes the current buffer's content back to its file path.
-func (e *Editor) SaveCurrentBuffer() error {
-	if e.CurrentBuffer == nil {
-		return fmt.Errorf("no current buffer to save")
-	}
-
-	// Ensure Content matches the latest Lines.
-	e.CurrentBuffer.RebuildContentFromLines()
-
-	if e.CurrentBuffer.FilePath == "" {
-		return fmt.Errorf("buffer has no file path")
-	}
-
-	if err := appio.SaveFileContent(e.CurrentBuffer.FilePath, e.CurrentBuffer.Content); err != nil {
-		return err
-	}
-
-	e.CurrentBuffer.Dirty = false
-	return nil
-}
-
-// insertRuneAtCursor inserts a rune at the current cursor position, updating
-// the buffer and cursor/scroll state accordingly.
-func (e *Editor) insertRuneAtCursor(r rune) {
-	if e.CurrentBuffer == nil || e.Terminal == nil {
+	data, err := appio.LoadFileContent(canon)
+	if err != nil {
+		e.setStatusf("Open failed: could not load %q: %v", canon, err)
 		return
 	}
 
-	lineIdx := e.TopLine + e.Terminal.CursorY
-	colIdx := e.Terminal.CursorX
+	if e.Buffers == nil {
+		e.Buffers = &buffer.BufferList{}
+	}
 
-	newLineIdx, newColIdx := e.CurrentBuffer.InsertRuneAt(lineIdx, colIdx, r)
-	e.CurrentBuffer.RebuildContentFromLines()
-	e.CurrentBuffer.Dirty = true
-
-	e.repositionCursor(newLineIdx, newColIdx)
+	if _, err := e.CreateAndSwapToBufferFromFile(canon, data); err != nil {
+		e.setStatusf("Open failed: could not create buffer for %q: %v", canon, err)
+		return
+	}
 }
 
-// backspaceAtCursor deletes the rune immediately before the current cursor
-// position and updates cursor/scroll state.
-func (e *Editor) backspaceAtCursor() {
-	if e.CurrentBuffer == nil || e.Terminal == nil {
+// executeSwitchBufferCommand switches the current buffer based on the numeric
+// buffer ID typed into commandInput (used in switch-buffer command mode).
+func (e *Editor) executeSwitchBufferCommand() {
+	input := strings.TrimSpace(e.commandInput)
+	e.commandInput = ""
+	e.mode = modeNormal
+
+	if input == "" || e.Buffers == nil {
 		return
 	}
 
-	lineIdx := e.TopLine + e.Terminal.CursorY
-	colIdx := e.Terminal.CursorX
-
-	newLineIdx, newColIdx := e.CurrentBuffer.DeleteRuneBefore(lineIdx, colIdx)
-	e.CurrentBuffer.RebuildContentFromLines()
-	e.CurrentBuffer.Dirty = true
-
-	e.repositionCursor(newLineIdx, newColIdx)
-}
-
-// repositionCursor moves the terminal cursor and scroll offset so that the
-// given logical (lineIdx, colIdx) is visible.
-func (e *Editor) repositionCursor(lineIdx, colIdx int) {
-	if e.Terminal == nil {
+	id, err := strconv.Atoi(input)
+	if err != nil {
+		e.setStatusf("Switch failed: invalid buffer id %q", input)
 		return
 	}
 
-	// Clamp column to the length of the target line (so we don't end up past
-	// end-of-line when moving vertically).
-	if e.CurrentBuffer != nil {
-		line := e.CurrentBuffer.LineAt(lineIdx)
-		if line == nil {
-			colIdx = 0
-		} else {
-			runes := []rune(string(line.Data))
-			if colIdx > len(runes) {
-				colIdx = len(runes)
-			}
-		}
-	}
-
-	// Adjust vertical scroll to keep the logical line visible within the
-	// content area (excluding modeline).
-	contentHeight := e.Terminal.Height - 1
-	if contentHeight <= 0 {
-		contentHeight = 1
-	}
-	if lineIdx < e.TopLine {
-		e.TopLine = lineIdx
-	} else if lineIdx >= e.TopLine+contentHeight {
-		e.TopLine = lineIdx - contentHeight + 1
-	}
-	if e.TopLine < 0 {
-		e.TopLine = 0
-	}
-
-	// Position cursor relative to the top visible line, within the content
-	// area.
-	relativeY := lineIdx - e.TopLine
-	if relativeY < 0 {
-		relativeY = 0
-	}
-	if relativeY >= contentHeight {
-		relativeY = contentHeight - 1
-	}
-
-	e.Terminal.CursorY = relativeY
-
-	// Horizontal position is clamped to the screen width.
-	if colIdx < 0 {
-		colIdx = 0
-	}
-	maxCol := e.Terminal.Width - lineNumberGutterWidth - 1
-	if maxCol < 0 {
-		maxCol = 0
-	}
-	if colIdx > maxCol {
-		colIdx = maxCol
-	}
-	e.Terminal.CursorX = colIdx
-}
-
-// moveCursorVertical moves the cursor up or down by one logical line while
-// keeping the same column where possible. If the target line is shorter than
-// the current column, the cursor is placed at the end of that line.
-func (e *Editor) moveCursorVertical(delta int) {
-	if e.CurrentBuffer == nil || e.Terminal == nil {
+	buff := e.Buffers.GetBufferById(id)
+	if buff == nil {
+		e.setStatusf("Switch failed: buffer with id %d not found", id)
 		return
 	}
 
-	currentLineIdx := e.TopLine + e.Terminal.CursorY
-	targetLineIdx := currentLineIdx + delta
-	if targetLineIdx < 0 || targetLineIdx >= e.CurrentBuffer.LineCount() {
+	e.CurrentBuffer = buff
+	// Move cursor to start of buffer when switching.
+	e.repositionCursor(0, 0)
+}
+
+// executeNewFileCommand attempts to create a new empty file at the given path
+// (from commandInput), and opens it in a new buffer.
+func (e *Editor) executeNewFileCommand() {
+	input := strings.TrimSpace(e.commandInput)
+	e.commandInput = ""
+	e.mode = modeNormal
+
+	if input == "" {
 		return
 	}
 
-	desiredCol := e.Terminal.CursorX
-	e.repositionCursor(targetLineIdx, desiredCol)
-}
-
-// drawModeline renders a single status line on the bottom row, showing basic
-// information such as file name, dirty state, and cursor position.
-func (e *Editor) drawModeline(base tcell.Style) {
-	if e.Terminal == nil || e.Terminal.Screen == nil {
+	absPath, err := filepath.Abs(filepath.Clean(input))
+	if err != nil {
+		e.setStatusf("New file failed: could not resolve %q: %v", input, err)
 		return
 	}
 
-	screen := e.Terminal.Screen
-	width := e.Terminal.Width
-	height := e.Terminal.Height
-	if width <= 0 || height <= 0 {
+	// Attempt to create/truncate the file with empty content.
+	if err := appio.SaveFileContent(absPath, []byte{}); err != nil {
+		e.setStatusf("New file failed: could not create %q: %v", absPath, err)
 		return
 	}
-	y := height - 1
 
-	// Gather status information.
-	filename := "[No Name]"
-	if e.CurrentBuffer != nil && e.CurrentBuffer.FilePath != "" {
-		filename = filepath.Base(e.CurrentBuffer.FilePath)
+	if e.Buffers == nil {
+		e.Buffers = &buffer.BufferList{}
 	}
 
-	dirty := "-"
-	if e.CurrentBuffer != nil && e.CurrentBuffer.Dirty {
-		dirty = "*"
-	}
-
-	lineIdx := e.TopLine + e.Terminal.CursorY
-	colIdx := e.Terminal.CursorX
-	lineText := fmt.Sprintf("Ln %d, Col %d", lineIdx+1, colIdx+1)
-
-	text := fmt.Sprintf(" %s %s  %s ", filename, dirty, lineText)
-
-	runes := []rune(text)
-	if len(runes) < width {
-		padding := make([]rune, width-len(runes))
-		for i := range padding {
-			padding[i] = ' '
-		}
-		runes = append(runes, padding...)
-	} else if len(runes) > width {
-		runes = runes[:width]
-	}
-
-	style := base.Foreground(tcell.ColorBlack).Background(tcell.ColorLightGrey)
-	for x, r := range runes {
-		screen.SetContent(x, y, r, nil, style)
+	if _, err := e.CreateAndSwapToBufferFromFile(absPath, []byte{}); err != nil {
+		e.setStatusf("New file failed: could not create buffer for %q: %v", absPath, err)
+		return
 	}
 }
 
-// shouldHighlightAsGo reports whether the current buffer should be highlighted
-// using simple Go syntax rules.
-func (e *Editor) shouldHighlightAsGo() bool {
-	if e.CurrentBuffer == nil {
-		return false
+// executeCloseBufferCommand closes the buffer with the given ID (from
+// commandInput) and removes it from the buffer list. If the closed buffer is
+// the current one, another buffer is selected if available.
+func (e *Editor) executeCloseBufferCommand() {
+	input := strings.TrimSpace(e.commandInput)
+	e.commandInput = ""
+	e.mode = modeNormal
+
+	if input == "" || e.Buffers == nil {
+		return
 	}
-	return strings.HasSuffix(e.CurrentBuffer.FilePath, ".sl")
+
+	id, err := strconv.Atoi(input)
+	if err != nil {
+		e.setStatusf("Close failed: invalid buffer id %q", input)
+		return
+	}
+
+	// Find the buffer before removing it so we can check if it was current.
+	buff := e.Buffers.GetBufferById(id)
+	if buff == nil {
+		e.setStatusf("Close failed: buffer with id %d not found", id)
+		return
+	}
+
+	// Remove from list.
+	e.Buffers.RemoveBufferById(id)
+
+	// If there are no more buffers, clear current buffer.
+	if len(e.Buffers.Buffers) == 0 {
+		e.CurrentBuffer = nil
+		return
+	}
+
+	// If we closed the current buffer, switch to the first remaining buffer.
+	if e.CurrentBuffer == buff {
+		e.CurrentBuffer = e.Buffers.Buffers[0]
+		e.repositionCursor(0, 0)
+	}
 }
 
-// highlightGoLine tokenises a single line of Go source into runes and
-// per-rune styles. It supports basic keywords, comments (//...), strings, and
-// numbers.
-func highlightGoLine(text string, base tcell.Style) ([]rune, []tcell.Style) {
-	runes := []rune(text)
-	if len(runes) == 0 {
-		return runes, nil
-	}
-
-	styles := make([]tcell.Style, len(runes))
-	for i := range styles {
-		styles[i] = base
-	}
-
-	keywordStyle := base.Foreground(tcell.ColorYellow)
-	commentStyle := base.Foreground(tcell.ColorGrey)
-	stringStyle := base.Foreground(tcell.ColorGreen)
-	numberStyle := base.Foreground(tcell.ColorLightBlue)
-
-	i := 0
-	for i < len(runes) {
-		ch := runes[i]
-
-		// Line comment: //...
-		if ch == '/' && i+1 < len(runes) && runes[i+1] == '/' {
-			for j := i; j < len(runes); j++ {
-				styles[j] = commentStyle
-			}
-			break
-		}
-
-		// String literal starting with "
-		if ch == '"' {
-			styles[i] = stringStyle
-			i++
-			for i < len(runes) {
-				styles[i] = stringStyle
-				if runes[i] == '"' {
-					i++
-					break
-				}
-				i++
-			}
-			continue
-		}
-
-		// Identifier or keyword.
-		if unicode.IsLetter(ch) || ch == '_' {
-			start := i
-			i++
-			for i < len(runes) && (unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]) || runes[i] == '_') {
-				i++
-			}
-			word := string(runes[start:i])
-			if _, ok := slangKeywords[word]; ok {
-				for j := start; j < i; j++ {
-					styles[j] = keywordStyle
-				}
-			}
-			continue
-		}
-
-		// Number literal (simple decimal).
-		if unicode.IsDigit(ch) {
-			start := i
-			i++
-			for i < len(runes) && unicode.IsDigit(runes[i]) {
-				i++
-			}
-			for j := start; j < i; j++ {
-				styles[j] = numberStyle
-			}
-			continue
-		}
-
-		i++
-	}
-
-	return runes, styles
-}
+// drawModeline is implemented in render.go.
