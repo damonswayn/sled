@@ -9,7 +9,7 @@ import (
 
 // Simple slang syntax highlighting configuration.
 var slangKeywords = map[string]struct{}{
-	"let": {}, "for": {}, "while": {}, "if": {}, "else": {}, "return": {}, "fn": {}, "function": {},
+	"let": {}, "for": {}, "while": {}, "if": {}, "else": {}, "return": {}, "fn": {}, "function": {}, "namespace": {}, "import": {},
 }
 
 // shouldHighlightAsSlang reports whether the current buffer should be

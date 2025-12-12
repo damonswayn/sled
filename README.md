@@ -19,6 +19,10 @@ $ sled <filename.sl>
 - **Ctrl+q** - Quit SLED.
 - **Ctrl+o** - Open a file in a new buffer.
 - **Ctrl+n** - Create a new file and open it in a new buffer.
-- **Ctrl+b** - Switch between buffers
+- **Ctrl+b** - Switch between buffers.
 - **Ctrl+w** - Close the current buffer.
 - **Ctrl+r** - Run the current file through the slang interpreter (requires slang installed in your `$PATH`).
+- **Ctrl+.** - Move the cursor forward one word.
+- **Ctrl+,** - Move the cursor backwards one word.
+- **Ctrl+e** - Move the cursor to the end of the current line.
+- **Ctrl+a** - Move the cursor to the beginning of the current line.

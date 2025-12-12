@@ -43,6 +43,10 @@ func (e *Editor) Run() error {
 				case tcell.KeyCtrlQ:
 					// Quit editor.
 					return nil
+				case tcell.KeyCtrlA:
+					e.moveCursorLineStart()
+				case tcell.KeyCtrlE:
+					e.moveCursorLineEnd()
 				case tcell.KeyCtrlS:
 					if err := e.SaveCurrentBuffer(); err != nil {
 						e.setStatusf("Save failed: %v", err)
@@ -87,6 +91,21 @@ func (e *Editor) Run() error {
 				case tcell.KeyRune:
 					r := ev.Rune()
 					if r != 0 {
+						if ev.Modifiers()&tcell.ModCtrl != 0 {
+							switch r {
+							case '.':
+								e.moveCursorWordForward()
+							case ',':
+								e.moveCursorWordBackward()
+							case 'a':
+								e.moveCursorLineStart()
+							case 'e':
+								e.moveCursorLineEnd()
+							default:
+								// Ignore other ctrl+rune combos.
+							}
+							break
+						}
 						e.insertRuneAtCursor(r)
 					}
 				default:

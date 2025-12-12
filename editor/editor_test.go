@@ -631,3 +631,119 @@ func TestEditorEnterAndBackspace(t *testing.T) {
 		t.Fatalf("editor.Run did not exit in time after quit key")
 	}
 }
+
+func TestCtrlAAndCtrlEMoveToLineBounds(t *testing.T) {
+	sim := tcell.NewSimulationScreen("")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("failed to init simulation screen: %v", err)
+	}
+	defer sim.Fini()
+
+	termScreen := &term.TerminalScreen{
+		Screen:  sim,
+		Width:   40,
+		Height:  5,
+		CursorX: 0,
+		CursorY: 0,
+	}
+
+	content := []byte("hello world")
+	e := CreateNewEditorFromOpenedFile(termScreen, "dummy.txt", content)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- e.Run()
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+
+	// Move cursor somewhere in the middle.
+	sim.InjectKey(tcell.KeyRight, 0, tcell.ModNone)
+	sim.InjectKey(tcell.KeyRight, 0, tcell.ModNone)
+	time.Sleep(10 * time.Millisecond)
+
+	if termScreen.CursorX == 0 {
+		t.Fatalf("expected cursor to move right before ctrl+a test")
+	}
+
+	// Ctrl+A should jump to start of line.
+	sim.InjectKey(tcell.KeyCtrlA, 0, tcell.ModNone)
+	time.Sleep(10 * time.Millisecond)
+	if termScreen.CursorX != 0 {
+		t.Fatalf("expected cursor at start of line after Ctrl+A, got %d", termScreen.CursorX)
+	}
+
+	// Ctrl+E should jump to end of line.
+	sim.InjectKey(tcell.KeyCtrlE, 0, tcell.ModNone)
+	time.Sleep(10 * time.Millisecond)
+	if termScreen.CursorX != len([]rune("hello world")) {
+		t.Fatalf("expected cursor at end of line after Ctrl+E, got %d", termScreen.CursorX)
+	}
+
+	// Quit editor.
+	sim.InjectKey(tcell.KeyCtrlQ, 'q', tcell.ModNone)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("editor.Run returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("editor.Run did not exit in time after quit key")
+	}
+}
+
+func TestCtrlDotAndCommaMoveByWord(t *testing.T) {
+	sim := tcell.NewSimulationScreen("")
+	if err := sim.Init(); err != nil {
+		t.Fatalf("failed to init simulation screen: %v", err)
+	}
+	defer sim.Fini()
+
+	termScreen := &term.TerminalScreen{
+		Screen:  sim,
+		Width:   40,
+		Height:  5,
+		CursorX: 0,
+		CursorY: 0,
+	}
+
+	content := []byte("hello  world")
+	e := CreateNewEditorFromOpenedFile(termScreen, "dummy.txt", content)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- e.Run()
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+
+	// Ctrl+. should jump to the start of the next word ("world").
+	sim.InjectKey(tcell.KeyRune, '.', tcell.ModCtrl)
+	time.Sleep(10 * time.Millisecond)
+	if termScreen.CursorX != 7 {
+		t.Fatalf("expected cursor at start of next word (7), got %d", termScreen.CursorX)
+	}
+
+	// Move to end of line, then Ctrl+, should jump back to start of "world".
+	sim.InjectKey(tcell.KeyCtrlE, 0, tcell.ModNone)
+	time.Sleep(10 * time.Millisecond)
+
+	sim.InjectKey(tcell.KeyRune, ',', tcell.ModCtrl)
+	time.Sleep(10 * time.Millisecond)
+	if termScreen.CursorX != 7 {
+		t.Fatalf("expected cursor at start of previous word (7), got %d", termScreen.CursorX)
+	}
+
+	// Quit editor.
+	sim.InjectKey(tcell.KeyCtrlQ, 'q', tcell.ModNone)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("editor.Run returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("editor.Run did not exit in time after quit key")
+	}
+}

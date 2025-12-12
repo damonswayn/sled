@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"unicode"
 
 	appio "sled/io"
 )
@@ -139,4 +140,136 @@ func (e *Editor) moveCursorVertical(delta int) {
 
 	desiredCol := e.Terminal.CursorX
 	e.repositionCursor(targetLineIdx, desiredCol)
+}
+
+// moveCursorLineStart moves the cursor to the beginning of the current line.
+func (e *Editor) moveCursorLineStart() {
+	if e.CurrentBuffer == nil || e.Terminal == nil {
+		return
+	}
+	lineIdx := e.TopLine + e.Terminal.CursorY
+	e.repositionCursor(lineIdx, 0)
+}
+
+// moveCursorLineEnd moves the cursor to the end of the current line.
+func (e *Editor) moveCursorLineEnd() {
+	if e.CurrentBuffer == nil || e.Terminal == nil {
+		return
+	}
+	lineIdx := e.TopLine + e.Terminal.CursorY
+	line := e.CurrentBuffer.LineAt(lineIdx)
+	endCol := 0
+	if line != nil {
+		endCol = len([]rune(string(line.Data)))
+	}
+	e.repositionCursor(lineIdx, endCol)
+}
+
+// moveCursorWordForward moves the cursor to the start of the next word,
+// skipping over whitespace and the current word if inside one. If already at
+// end of line, it jumps to the start of the next line when available.
+func (e *Editor) moveCursorWordForward() {
+	if e.CurrentBuffer == nil || e.Terminal == nil {
+		return
+	}
+
+	lineIdx := e.TopLine + e.Terminal.CursorY
+	colIdx := e.Terminal.CursorX
+
+	line := e.CurrentBuffer.LineAt(lineIdx)
+	if line == nil {
+		return
+	}
+
+	runes := []rune(string(line.Data))
+	if colIdx > len(runes) {
+		colIdx = len(runes)
+	}
+
+	if colIdx == len(runes) {
+		// Move to start of next line if it exists.
+		if lineIdx+1 < e.CurrentBuffer.LineCount() {
+			e.repositionCursor(lineIdx+1, 0)
+		} else {
+			e.repositionCursor(lineIdx, colIdx)
+		}
+		return
+	}
+
+	i := colIdx
+
+	// If currently in a word, skip to its end then past following spaces.
+	if i < len(runes) && !unicode.IsSpace(runes[i]) {
+		for i < len(runes) && !unicode.IsSpace(runes[i]) {
+			i++
+		}
+		for i < len(runes) && unicode.IsSpace(runes[i]) {
+			i++
+		}
+	} else {
+		// If in whitespace, skip to start of the next word.
+		for i < len(runes) && unicode.IsSpace(runes[i]) {
+			i++
+		}
+	}
+
+	if i >= len(runes) && lineIdx+1 < e.CurrentBuffer.LineCount() {
+		e.repositionCursor(lineIdx+1, 0)
+		return
+	}
+
+	e.repositionCursor(lineIdx, i)
+}
+
+// moveCursorWordBackward moves the cursor to the start of the previous word,
+// skipping trailing whitespace.
+func (e *Editor) moveCursorWordBackward() {
+	if e.CurrentBuffer == nil || e.Terminal == nil {
+		return
+	}
+
+	lineIdx := e.TopLine + e.Terminal.CursorY
+	colIdx := e.Terminal.CursorX
+
+	line := e.CurrentBuffer.LineAt(lineIdx)
+	if line == nil {
+		return
+	}
+
+	runes := []rune(string(line.Data))
+	if colIdx > len(runes) {
+		colIdx = len(runes)
+	}
+
+	// If at start of line, jump to end of previous line if any.
+	if colIdx == 0 {
+		if lineIdx > 0 {
+			prev := e.CurrentBuffer.LineAt(lineIdx - 1)
+			endCol := 0
+			if prev != nil {
+				endCol = len([]rune(string(prev.Data)))
+			}
+			e.repositionCursor(lineIdx-1, endCol)
+		}
+		return
+	}
+
+	i := colIdx - 1
+
+	// Skip whitespace to the left.
+	for i >= 0 && unicode.IsSpace(runes[i]) {
+		i--
+	}
+
+	// Skip the word to its start.
+	for i >= 0 && !unicode.IsSpace(runes[i]) {
+		i--
+	}
+
+	i++
+	if i < 0 {
+		i = 0
+	}
+
+	e.repositionCursor(lineIdx, i)
 }

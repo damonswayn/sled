@@ -27,6 +27,11 @@ func CanonicalisePath(filePath string) (string, error) {
 
 	canon, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			// If the path doesn't exist yet, fall back to the cleaned absolute path
+			// so callers can still use it for file creation.
+			return absPath, nil
+		}
 		return "", err
 	}
 
